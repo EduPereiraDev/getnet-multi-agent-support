@@ -60,7 +60,7 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 1. Demo API keys stand in for an identity provider (no OIDC/mTLS, no rotation). They are published in the README on purpose (evaluators need them), flagged `"demo": true` and stop working with `ALLOW_DEMO_KEYS=false`; a startup warning is logged while they are enabled. Real keys should be ≥128-bit random tokens.
 2. Regex PII and injection detection is best-effort: it does not catch names, addresses or bank
    accounts, and masking digits separated by dots can over-mask long dotted number lists.
-3. The in-process rate limiter (per principal, plus a per-IP lockout after failed authentications that is checked before the key) is per instance; production needs gateway quotas.
+3. The in-process rate limiter (per principal, plus a per-IP lockout after failed authentications that is checked before the key) is per instance; production needs gateway quotas. The lockout is keyed by client IP: behind a proxy/NAT, run uvicorn with `--proxy-headers --forwarded-allow-ips` (trusted proxies only) so one caller's bad keys don't lock out everyone sharing the IP.
 4. No lockfile or base-image digest.
 5. International transfer to the LLM provider needs a legal basis before production.
 6. SQLite state is single-node; horizontal scaling needs Postgres (same `ConversationStore` interface).
