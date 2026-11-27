@@ -84,7 +84,7 @@ class ConversationStore:
     def __init__(self, path: Path | str, ttl_days: int | None = None) -> None:
         self.path = str(path)
         self.ttl_days = ttl_days
-        self._last_purge = 0.0
+        self._last_purge: float | None = None  # first use purges immediately (also right after a restart)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -154,17 +154,22 @@ class ConversationStore:
     def purge_expired(self, ttl_days: int) -> int:
         """Retention: drops conversations idle for longer than the TTL, except cases still with a human."""
         cutoff = (datetime.now(UTC) - timedelta(days=ttl_days)).isoformat(timespec="seconds")
-        return self._exec(
+        deleted = self._exec(
             "DELETE FROM conversations WHERE updated_at < ? AND id NOT IN "
             "(SELECT conversation_id FROM tickets WHERE status != 'resolved')",
             cutoff,
         )
+        if deleted and self.path != ":memory:":
+            with self._lock:
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # expired data leaves the WAL too
+        return deleted
 
     def _maybe_purge(self) -> None:
         """Runs the TTL purge at most once per hour inside long-lived processes (not only at startup)."""
-        if self.ttl_days is None or time.monotonic() - self._last_purge < PURGE_EVERY_S:
+        now = time.monotonic()
+        if self.ttl_days is None or (self._last_purge is not None and now - self._last_purge < PURGE_EVERY_S):
             return
-        self._last_purge = time.monotonic()
+        self._last_purge = now
         self.purge_expired(self.ttl_days)
 
     def view(self, conversation_id: str, user_id: str) -> ConversationView | None:
@@ -190,7 +195,7 @@ class ConversationStore:
         """Most recent `limit` turns in chronological order (summarized turns excluded by default)."""
         flt = "" if include_summarized else "AND summarized = 0"
         rows = self._all(
-            f"SELECT role, content, created_at FROM messages WHERE conversation_id = ? {flt} "  # noqa: S608 - static filter
+            f"SELECT role, content, created_at FROM messages WHERE conversation_id = ? {flt} "
             "ORDER BY id DESC LIMIT ?",
             conversation_id, limit,
         )
@@ -232,8 +237,8 @@ class ConversationStore:
                 ticket_id, conversation_id, user_id, reason, summary, now, now,
             )
         except sqlite3.IntegrityError:
-            existing = self.open_ticket_for(conversation_id)
-            if existing is None:
+            existing = self.latest_ticket(conversation_id)
+            if existing is None or existing.status == "resolved":
                 raise
             return existing
         return self.get_ticket(ticket_id)  # type: ignore[return-value]

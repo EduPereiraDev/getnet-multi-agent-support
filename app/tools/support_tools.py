@@ -6,9 +6,10 @@ Anthropic tool-use loop and the offline mode.
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import date, timedelta
 from functools import lru_cache
-from typing import Any, Callable
+from typing import Any
 
 from app.config import DATA_DIR
 

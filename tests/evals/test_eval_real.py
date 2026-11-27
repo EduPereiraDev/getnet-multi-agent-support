@@ -193,3 +193,17 @@ def test_real_mode_reports_gates_but_exits_zero_unless_strict(tiny_sets, restore
     assert evaluation.main(["--real", "--strict", "--out", str(out)], orchestrator=FakeOrchestrator(failing)) == 1
     fallback = {"parcelas?": [response(True, mode="offline")], "flaky?": [response(True, mode="offline")]}
     assert evaluation.main(["--real", "--strict", "--out", str(out)], orchestrator=FakeOrchestrator(fallback)) == 1
+
+
+def test_calibrated_judge_gates_with_strict(tiny_sets, restore_mode, monkeypatch):
+    """A calibrated judge (κ ≥ 0.6) fails `--strict` runs whose judge pass rate is below the gate."""
+    monkeypatch.setattr(calibrate, "calibration_status", lambda model: {"calibrated": True, "reason": "ok"})
+    always_fail = FakeOrchestrator({"parcelas?": [response(False)], "flaky?": [response(False)]})
+    args = ["--strict", "--judge", "--out", str(tiny_sets / "g.json")]
+    assert evaluation.main(args, orchestrator=always_fail, judge=FakeJudge()) == 1
+    passing = FakeOrchestrator({"parcelas?": [response(True)], "flaky?": [response(True)]})
+    assert evaluation.main(args, orchestrator=passing, judge=FakeJudge()) == 0
+    # Uncalibrated judge stays informational.
+    monkeypatch.setattr(calibrate, "calibration_status", lambda model: {"calibrated": False, "reason": "no"})
+    assert evaluation.main([*args[1:], "--set", "golden"], orchestrator=FakeOrchestrator(
+        {"parcelas?": [response(True)], "flaky?": [response(True)]}), judge=FakeJudge()) == 0

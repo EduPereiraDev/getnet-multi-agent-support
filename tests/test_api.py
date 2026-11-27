@@ -52,7 +52,7 @@ def test_rate_limit_returns_429(client, monkeypatch):
     from app import main
 
     monkeypatch.setattr(main.settings, "rate_limit_per_minute", 2)
-    monkeypatch.setattr(main, "_requests", main.defaultdict(main.deque))
+    monkeypatch.setattr(main, "_limiter", main.SlidingWindowLimiter())
     codes = [_chat(client, "How does antecipação work?").status_code for _ in range(3)]
     assert codes == [200, 200, 429]
 

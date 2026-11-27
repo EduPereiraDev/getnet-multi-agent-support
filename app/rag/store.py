@@ -33,9 +33,7 @@ class Retriever(Protocol):
 
 
 # The corpus is Portuguese with English key terms, so filter function words in both languages.
-PT_STOP_WORDS = """a ao aos as ate com como da das de do dos e ela ele em entre esta este eu faco foi ha isso ja
-la mais mas me meu minha muito na nas nao no nos o os ou para pela pelo por pode posso qual quando que
-quem se sem ser seu sua tem um uma uns umas voce voces hoje amanha esta estou""".split()
+PT_STOP_WORDS = ["a", "ao", "aos", "as", "ate", "com", "como", "da", "das", "de", "do", "dos", "e", "ela", "ele", "em", "entre", "esta", "este", "eu", "faco", "foi", "ha", "isso", "ja", "la", "mais", "mas", "me", "meu", "minha", "muito", "na", "nas", "nao", "no", "nos", "o", "os", "ou", "para", "pela", "pelo", "por", "pode", "posso", "qual", "quando", "que", "quem", "se", "sem", "ser", "seu", "sua", "tem", "um", "uma", "uns", "umas", "voce", "voces", "hoje", "amanha", "esta", "estou"]
 STOP_WORDS = sorted(ENGLISH_STOP_WORDS | set(PT_STOP_WORDS))
 
 

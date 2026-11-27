@@ -2,8 +2,6 @@
 
 import uuid
 
-import pytest
-
 from app.memory.store import get_store
 from tests.conftest import auth
 

@@ -1,6 +1,5 @@
 import pytest
 
-
 from app.guardrails.input import check_input, mask_pii
 
 

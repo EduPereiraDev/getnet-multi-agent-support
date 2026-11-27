@@ -139,10 +139,14 @@ Two read-only reviewers audited `attempt-2...attempt-3` (code/coverage and OWASP
 Fixed: operator case view `GET /operator/tickets/{id}` (merchant messages after escalation are
 visible); one unresolved ticket per conversation enforced by a partial unique index (concurrent
 escalations); merchant keys must be bound to a `user_id` (no latent fail-open); demo keys flagged
-and disabled with `ALLOW_DEMO_KEYS=false`; failed authentication throttled per IP and rate limit on
-every authenticated endpoint; memory rendered as JSON (a turn can't forge a `human_agent` line);
-CPF/card with spaces or dots masked; TTL purge runs hourly and spares open cases; client-chosen
+and disabled with `ALLOW_DEMO_KEYS=false`; failed authentication locks the IP out (checked before the key) and a per-principal rate limit
+covers every authenticated endpoint, with idle callers evicted (bounded memory); memory rendered as JSON (a turn can't forge a `human_agent` line);
+CPF/card with spaces or dots masked; TTL purge runs on first use and then at most hourly (lazily, on new conversations), spares open cases and checkpoints the WAL; client-chosen
 `conversation_id` rejected (404) — ids are server-generated; reply requires a claim by the same
 operator (atomic); `secure_delete` + WAL checkpoint on erasure; `data/state/` excluded from the
 image; eval CLI writes to an isolated store; calibrated judge can gate with `--strict`.
+A second independent verification (12/14 PASS) found three residuals — unbounded limiter tables,
+throttle checked after the key, and a protocol mismatch when losing a concurrent escalation race —
+all fixed with regression tests (`tests/test_ratelimit.py`, `test_failed_authentication_is_throttled`,
+`test_escalation_answer_names_the_ticket_that_exists`, `test_calibrated_judge_gates_with_strict`).
 Accepted/residual: per-merchant open-ticket cap, per-merchant LLM cost budget, encryption at rest.

@@ -1,5 +1,3 @@
-import time
-from collections import defaultdict, deque
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
@@ -10,7 +8,14 @@ from app.memory.store import ConversationForbidden, TicketConflict, TicketNotFou
 from app.observability import configure_logging, log_event
 from app.orchestrator import Orchestrator
 from app.schemas import ChatRequest, ChatResponse, ConversationView, OperatorReply, Ticket
-from app.security.auth import DEV_SUBJECT, Principal, require_merchant, require_operator, warn_if_auth_disabled
+from app.security.auth import (
+    DEV_SUBJECT,
+    Principal,
+    require_merchant,
+    require_operator,
+    warn_if_auth_disabled,
+)
+from app.security.ratelimit import SlidingWindowLimiter
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -35,28 +40,20 @@ ConversationId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
 TicketId = Annotated[str, Path(pattern=r"^HUM-[A-Z0-9]{8}$")]
 NOT_FOUND_CONVERSATION = "Conversation not found"
 
-# In-process sliding-window limiter per principal (OWASP API4 / LLM10: caps LLM cost per caller).
-# Production: enforce at the API gateway with the same authenticated identities.
-_requests: dict[str, deque[float]] = defaultdict(deque)
+# In-process sliding-window limiter per principal (OWASP API4 / LLM10: caps LLM cost per caller), applied
+# to every authenticated endpoint. Production: enforce at the API gateway with the same identities.
+_limiter = SlidingWindowLimiter()
 
 
 def _check_rate_limit(client: str) -> None:
-    now = time.monotonic()
-    window = _requests[client]
-    while window and now - window[0] > 60:
-        window.popleft()
-    if not window:
-        _requests.pop(client, None)  # idle callers don't accumulate keys (bounded memory)
-        window = _requests[client]
-    if len(window) >= settings.rate_limit_per_minute:
+    if not _limiter.hit(client, settings.rate_limit_per_minute):
         log_event("rate_limited", client=client)
         raise HTTPException(status_code=429, detail="Too many requests, please retry in a minute.")
-    window.append(now)
 
 
 def _rate_key(principal: Principal, request: Request) -> str:
-    if principal.user_id is not None:
-        return principal.subject
+    if principal.subject != DEV_SUBJECT:
+        return principal.subject  # merchants and operators: per authenticated principal
     return f"ip:{request.client.host if request.client else 'unknown'}"  # dev principal is shared
 
 

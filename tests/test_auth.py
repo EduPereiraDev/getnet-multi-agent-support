@@ -140,13 +140,13 @@ def test_missing_keys_file_fails_closed(client, monkeypatch, tmp_path):
 
 def test_rate_limit_is_per_principal(client, monkeypatch):
     _patch_settings(monkeypatch, "rate_limit_per_minute", 2)
-    monkeypatch.setattr(main, "_requests", main.defaultdict(main.deque))
+    monkeypatch.setattr(main, "_limiter", main.SlidingWindowLimiter())
     codes = [client.post("/chat", json=QUESTION, headers=auth("cliente1988")).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
     # Another merchant from the same client IP has its own budget.
     other = {**QUESTION, "user_id": "cliente2024"}
     assert client.post("/chat", json=other, headers=auth("cliente2024")).status_code == 200
-    assert set(main._requests) == {"merchant:cliente1988", "merchant:cliente2024"}
+    assert set(main._limiter._hits) == {"merchant:cliente1988", "merchant:cliente2024"}
 
 
 def test_auth_disabled_is_dev_only_and_trusts_body(client, monkeypatch):
@@ -198,7 +198,9 @@ def test_failed_authentication_is_throttled(client, monkeypatch):
     auth_mod._failures.clear()
     _patch_settings(monkeypatch, "rate_limit_per_minute", 3)
     codes = [client.post("/chat", json=QUESTION, headers={"X-API-Key": f"guess-{i}"}).status_code for i in range(6)]
-    assert codes[:3] == [401, 401, 401] and 429 in codes[3:]
+    assert codes == [401, 401, 401, 429, 429, 429]
+    # While locked out, even the right key is refused: the IP learns nothing about key validity.
+    assert client.post("/chat", json=QUESTION, headers=auth("cliente1988")).status_code == 429
     auth_mod._failures.clear()
 
 

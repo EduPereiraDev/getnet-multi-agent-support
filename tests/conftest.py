@@ -1,9 +1,9 @@
 import os
 import tempfile
+from pathlib import Path
 
 import pytest
 import yaml
-from pathlib import Path
 
 os.environ["LLM_MODE"] = "offline"  # never reach the real API from tests, even if exported in the shell
 os.environ["INGEST_ONLINE"] = "0"  # tests never crawl, even if .env enables it
@@ -24,9 +24,9 @@ def auth(user: str) -> dict[str, str]:
     """Headers for a demo principal: `auth("cliente1988")` or `auth("operator")`."""
     return {"X-API-Key": DEMO_KEYS[user]}
 
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from app.main import app  # noqa: E402
+from app.main import app
 
 SCENARIOS = yaml.safe_load((Path(__file__).parent / "evals" / "scenarios.yaml").read_text(encoding="utf-8"))
 
@@ -55,3 +55,16 @@ def _no_real_llm(monkeypatch):
     llm_client.get_llm.cache_clear()
     yield
     llm_client.get_llm.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limiters():
+    """Each test starts with empty per-principal and failed-auth windows (shared TestClient IP)."""
+    from app import main
+    from app.security import auth as auth_mod
+
+    main._limiter.clear()
+    auth_mod._failures.clear()
+    yield
+    main._limiter.clear()
+    auth_mod._failures.clear()

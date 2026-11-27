@@ -118,7 +118,7 @@ IdP/gateway behind the same dependency):
 ## 2. Tests and evaluation
 
 ```bash
-make test             # 244 tests, fully offline (no key, no network: HTTP and LLM are faked)
+make test             # 262 tests, fully offline (no key, no network: HTTP and LLM are faked)
 make eval             # golden-set release gate (offline, deterministic — CI)
 python -m app.evaluation --set all            # golden + held-out report
 make judge-calibrate  # LLM judge vs human labels (Cohen's κ ≥ 0.6 to be accepted) — needs a key

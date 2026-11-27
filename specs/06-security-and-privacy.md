@@ -58,12 +58,12 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 ## 5. Residual risks (accepted for the challenge)
 
 1. Demo API keys stand in for an identity provider (no OIDC/mTLS, no rotation). They are published in the README on purpose (evaluators need them), flagged `"demo": true` and stop working with `ALLOW_DEMO_KEYS=false`; a startup warning is logged while they are enabled. Real keys should be ≥128-bit random tokens.
-8. Operators have a global role (they see every ticket's masked case); per-team scoping and a per-merchant open-ticket cap are production items.
-9. No encryption at rest for the SQLite file (masked content only; `secure_delete` on erasure).
 2. Regex PII and injection detection is best-effort: it does not catch names, addresses or bank
-   accounts.
-3. An in-process rate limiter is per instance; production needs gateway quotas.
+   accounts, and masking digits separated by dots can over-mask long dotted number lists.
+3. The in-process rate limiter (per principal, plus a per-IP lockout after failed authentications that is checked before the key) is per instance; production needs gateway quotas.
 4. No lockfile or base-image digest.
 5. International transfer to the LLM provider needs a legal basis before production.
 6. SQLite state is single-node; horizontal scaling needs Postgres (same `ConversationStore` interface).
-7. Memory is a new injection surface (stored turns re-enter prompts): turns are masked, the input guardrail runs before storage, and prompts treat history as untrusted context — still best-effort like any LLM01 control.
+7. Memory is a new injection surface (stored turns re-enter prompts): turns are masked, the input guardrail runs before storage, memory is rendered as structured JSON (a turn can't forge a specialist line) and prompts treat it as untrusted context — still best-effort like any LLM01 control.
+8. Operators have a global role (they see every ticket's masked case); per-team scoping and a per-merchant open-ticket cap are production items.
+9. No encryption at rest for the SQLite file (masked content only; `secure_delete` and a WAL checkpoint after erasure and TTL purge).

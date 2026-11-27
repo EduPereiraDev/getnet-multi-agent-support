@@ -319,3 +319,15 @@ def test_new_escalation_after_resume_opens_a_new_ticket(store):
     again = ask(store, "I want to talk to a human again", res.conversation_id)
     assert again.escalated and again.handoff_ticket != res.handoff_ticket
     assert len(store.list_tickets()) == 2 and len(store.list_tickets("open")) == 1
+
+
+def test_escalation_answer_names_the_ticket_that_exists(store, monkeypatch):
+    """Losing a concurrent escalation race must not show a protocol that was never stored."""
+    conv = store.get_or_create(None, "cliente1988")
+    store.create_ticket("HUM-WINNER01", conv.id, "cliente1988", "explicit", "case")
+    monkeypatch.setattr(store, "open_ticket_for", lambda _cid: None)  # simulate the race window
+    res = Orchestrator().handle(
+        ChatRequest(message="I want to talk to a human", user_id="cliente1988", conversation_id=conv.id), store
+    )
+    assert res.handoff_ticket == "HUM-WINNER01"
+    assert "HUM-WINNER01" in res.answer

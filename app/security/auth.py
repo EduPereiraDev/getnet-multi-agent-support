@@ -9,8 +9,6 @@ import hashlib
 import hmac
 import json
 import logging
-import time
-from collections import defaultdict, deque
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,6 +18,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from app.config import Settings, get_settings
+from app.security.ratelimit import SlidingWindowLimiter
 
 logger = logging.getLogger("getnet.agents")
 
@@ -98,24 +97,19 @@ def _unauthorized() -> HTTPException:
 
 
 # Failed authentications are throttled per client IP (OWASP API2/API4: no unlimited key guessing).
-_failures: dict[str, deque[float]] = defaultdict(deque)
+# The lockout is checked BEFORE the key, so a locked-out IP learns nothing about key validity.
+_failures = SlidingWindowLimiter()
 
 
-def _throttle_failures(client: str, limit: int) -> None:
-    now = time.monotonic()
-    window = _failures[client]
-    while window and now - window[0] > 60:
-        window.popleft()
-    if not window:
-        _failures.pop(client, None)
-        window = _failures[client]
-    window.append(now)
-    if len(window) > limit:
-        raise HTTPException(status_code=429, detail="Too many failed authentication attempts, retry in a minute.")
+def _locked_out() -> HTTPException:
+    return HTTPException(status_code=429, detail="Too many failed authentication attempts, retry in a minute.")
 
 
 def get_principal(request: Request, api_key: Annotated[str | None, Security(api_key_header)]) -> Principal:
     settings = get_settings()
+    client = request.client.host if request.client else "unknown"
+    if settings.auth_required and _failures.exceeded(client, settings.rate_limit_per_minute):
+        raise _locked_out()
     principal = authenticate(api_key, settings)
     if principal is not None:
         return principal
@@ -123,7 +117,7 @@ def get_principal(request: Request, api_key: Annotated[str | None, Security(api_
         # DEV ONLY (AUTH_REQUIRED=false): permissive merchant without a bound user_id; the endpoint
         # takes the user_id from the request instead. Never enable outside local experiments.
         return Principal(subject=DEV_SUBJECT, role="merchant", user_id=None)
-    _throttle_failures(request.client.host if request.client else "unknown", settings.rate_limit_per_minute)
+    _failures.hit(client, settings.rate_limit_per_minute)
     raise _unauthorized()
 
 
