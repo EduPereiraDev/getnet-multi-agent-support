@@ -13,4 +13,11 @@ services:
     environment:
       LLM_MODE: ${LLM_MODE:-auto}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      STATE_DB: /app/data/state/conversations.db
+    volumes:
+      # Conversations, checkpoints and human-handoff tickets survive container restarts.
+      - state:/app/data/state
     restart: unless-stopped
+
+volumes:
+  state:
