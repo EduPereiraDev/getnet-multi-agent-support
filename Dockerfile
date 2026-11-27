@@ -19,7 +19,9 @@ ARG INGEST_ONLINE=1
 ENV INGEST_ONLINE=${INGEST_ONLINE}
 RUN python -m app.rag.ingest
 
-RUN useradd --create-home appuser && chown -R appuser /app
+# Conversation/ticket state (SQLite) lives in /app/data/state: owned by the non-root user so a
+# named volume mounted there inherits writable ownership (see docker-compose.yml).
+RUN useradd --create-home appuser && mkdir -p /app/data/state && chown -R appuser /app
 USER appuser
 
 EXPOSE 8000
