@@ -25,7 +25,7 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 |---|---|---|
 | A01 Broken access control | **Enforced (attempt 3)** | Every `/chat`, `/conversations/*` and `/operator/*` call needs an `X-API-Key` (401 otherwise). The key resolves to a `Principal` (merchant or operator); the body `user_id` must match the merchant bound to the key (**403** otherwise — closes the IDOR flagged in the review), conversations of another merchant answer **404** (no enumeration), operator endpoints need the `operator` role. Tools stay bound server-side to the authenticated id, so neither the caller nor the model can switch merchants. Keys are stored only as SHA-256 hashes and compared in constant time. **Production:** the same dependency verifies an OIDC/JWT or mTLS identity at the gateway. |
 | A03 Injection | Enforced | No SQL or shell. Web-tool params are encoded by httpx. `user_id` must match `^[A-Za-z0-9_-]{1,64}$` (422 otherwise). |
-| A04 Insecure design | Enforced | Router plans capped at 3 steps. Tool loop budget of 5. Per-IP rate limit (`RATE_LIMIT_PER_MINUTE`, 429). Human handoff on low confidence or failure. |
+| A04 Insecure design | Enforced | Router plans capped at 3 steps. Tool loop budget of 5. Rate limit per authenticated principal on every authenticated endpoint, plus per-IP throttling of failed authentications (`RATE_LIMIT_PER_MINUTE`, 429). Human handoff on low confidence or failure. |
 | A05 Security misconfiguration | Enforced | `nosniff`, `X-Frame-Options: DENY` and `Cache-Control: no-store` on every response. `/docs` can be turned off (`EXPOSE_DOCS=false`). Raw exception text is never returned (`tool_error`). The image has no dev deps or tests. `.dockerignore` keeps out `.env` and `.git`. Container runs as non-root. |
 | A06 Vulnerable components | Partial | Dependencies are capped below the next major version. **Next:** a lockfile with hashes (`uv lock`), dependency scanning in CI, and a base image pinned by digest. |
 | A08 Integrity | Partial | The RAG index is pickled but only written locally at build time; not reachable over HTTP. **Next:** `save_npz` + JSON vocab, or a hash check. |
@@ -57,7 +57,9 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 
 ## 5. Residual risks (accepted for the challenge)
 
-1. Demo API keys stand in for an identity provider (no OIDC/mTLS, no key rotation endpoint); keys are hashed and merchant-bound, but issuance is a JSON file.
+1. Demo API keys stand in for an identity provider (no OIDC/mTLS, no rotation). They are published in the README on purpose (evaluators need them), flagged `"demo": true` and stop working with `ALLOW_DEMO_KEYS=false`; a startup warning is logged while they are enabled. Real keys should be ≥128-bit random tokens.
+8. Operators have a global role (they see every ticket's masked case); per-team scoping and a per-merchant open-ticket cap are production items.
+9. No encryption at rest for the SQLite file (masked content only; `secure_delete` on erasure).
 2. Regex PII and injection detection is best-effort: it does not catch names, addresses or bank
    accounts.
 3. An in-process rate limiter is per instance; production needs gateway quotas.

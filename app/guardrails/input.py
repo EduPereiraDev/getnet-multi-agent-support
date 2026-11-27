@@ -4,9 +4,9 @@ import re
 from dataclasses import dataclass, field
 
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
-    "card": re.compile(r"\b\d(?:[ -]?\d){12,18}\b"),
+    "card": re.compile(r"\b\d(?:[ .-]?\d){12,18}\b"),
     "cnpj": re.compile(r"\b\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}\b"),
-    "cpf": re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b"),
+    "cpf": re.compile(r"\b\d{3}[.\s-]?\d{3}[.\s-]?\d{3}[.\s-]?\d{2}\b"),
     "email": re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"),
     "phone": re.compile(r"(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}-?\d{4}\b"),
 }

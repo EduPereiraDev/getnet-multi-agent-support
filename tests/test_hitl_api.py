@@ -57,6 +57,7 @@ def test_operator_claim_reply_resumes_conversation(client):
 
 def test_operator_reply_pii_is_masked_in_storage(client):
     conv_id, ticket_id = _escalated_conversation()
+    client.post(f"/operator/tickets/{ticket_id}/claim", headers=OPERATOR)
     r = client.post(
         f"/operator/tickets/{ticket_id}/reply",
         json={"message": f"I checked the account of CPF {CPF}, all good."},
@@ -72,6 +73,7 @@ def test_operator_reply_pii_is_masked_in_storage(client):
 
 def test_reply_without_resolve_keeps_waiting(client):
     conv_id, ticket_id = _escalated_conversation()
+    client.post(f"/operator/tickets/{ticket_id}/claim", headers=OPERATOR)
     r = client.post(
         f"/operator/tickets/{ticket_id}/reply", json={"message": "Looking into it.", "resolve": False},
         headers=OPERATOR,
@@ -82,6 +84,7 @@ def test_reply_without_resolve_keeps_waiting(client):
 
 def test_resolved_ticket_conflicts(client):
     _, ticket_id = _escalated_conversation()
+    client.post(f"/operator/tickets/{ticket_id}/claim", headers=OPERATOR)
     client.post(f"/operator/tickets/{ticket_id}/reply", json={"message": "Done."}, headers=OPERATOR)
     claim = client.post(f"/operator/tickets/{ticket_id}/claim", headers=OPERATOR)
     assert claim.status_code == 409
@@ -149,3 +152,32 @@ def test_end_to_end_escalation_claim_reply_resume(client):
     assert resumed["conversation_status"] == "active"
     assert not any(d["decision"] == "interrupt" for d in resumed["plan_trace"])
     assert len(resumed["agents"]) > 1
+    assert resumed["plan_trace"][0]["decision"] == "resume"
+    assert reply["message"] in resumed["answer"]  # the human answer flows back into the agent turn
+
+
+def test_reply_requires_claim(client):
+    _, ticket_id = _escalated_conversation()
+    r = client.post(f"/operator/tickets/{ticket_id}/reply", json={"message": "hi"}, headers=OPERATOR)
+    assert r.status_code == 409
+    assert get_store().get_ticket(ticket_id).status == "open"
+
+
+def test_operator_sees_the_case_including_messages_after_escalation(client):
+    conv_id, ticket_id = _escalated_conversation()
+    get_store().append(conv_id, "user", "the terminal came back, you can cancel")
+    r = client.get(f"/operator/tickets/{ticket_id}", headers=OPERATOR)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ticket"]["id"] == ticket_id
+    assert body["turns"][-1]["content"] == "the terminal came back, you can cancel"
+    assert client.get(f"/operator/tickets/{ticket_id}", headers=auth("cliente1988")).status_code == 403
+    assert client.get("/operator/tickets/HUM-ZZZZ9999", headers=OPERATOR).status_code == 404
+
+
+def test_ticket_list_is_paginated(client):
+    for _ in range(3):
+        _escalated_conversation()
+    page = client.get("/operator/tickets?limit=2", headers=OPERATOR)
+    assert page.status_code == 200 and len(page.json()) == 2
+    assert client.get("/operator/tickets?limit=500", headers=OPERATOR).status_code == 422

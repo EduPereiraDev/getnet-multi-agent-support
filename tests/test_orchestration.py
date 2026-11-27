@@ -1,5 +1,6 @@
 """Orchestration: LLM router with fallback, composition, output guardrails, graceful degradation."""
 
+import json
 import pytest
 
 import app.agents.router as router_mod
@@ -158,13 +159,15 @@ def test_llm_composer_receives_conversation_memory(llm_mode, monkeypatch, tmp_pa
     monkeypatch.setattr(orch_mod, "get_llm", lambda: Capture())
     first = Orchestrator().handle(ChatRequest(message=S05, user_id="cliente1988"), store)
     store.create_ticket("HUM-TEST0100", first.conversation_id, "cliente1988", "handoff", "case")
+    store.claim_ticket("HUM-TEST0100", "op-ana")
     store.reply_ticket("HUM-TEST0100", "op-ana", "Replacement shipped.")
     res = Orchestrator().handle(
         ChatRequest(message=S05, user_id="cliente1988", conversation_id=first.conversation_id), store
     )
     assert res.answer == "Merged answer."  # LLM composer relays the reply itself; no deterministic prefix
     assert res.plan_trace[0].decision == "resume"
-    assert "human_agent (Getnet specialist): Replacement shipped." in payloads[-1]
+    memory = json.loads(payloads[-1])["conversation_memory"]
+    assert '{"role": "human_agent", "content": "Replacement shipped."}' in memory
 
 
 # --- Graceful degradation -----------------------------------------------------

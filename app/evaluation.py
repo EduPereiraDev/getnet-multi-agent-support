@@ -347,8 +347,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+JUDGE_GATE = 0.80  # judge pass rate required with --strict, only when the judge is calibrated (κ ≥ 0.6)
+
+
+def _isolate_state() -> None:
+    """Eval runs never write conversations/tickets into the real STATE_DB (operator queue stays clean)."""
+    import tempfile
+
+    from app.memory.store import get_store
+
+    os.environ["STATE_DB"] = os.path.join(tempfile.mkdtemp(prefix="gmas-eval-"), "eval.db")
+    get_settings.cache_clear()
+    get_store.cache_clear()
+
+
 def main(argv: list[str] | None = None, orchestrator: Any = None, judge: Any = None) -> int:
     args = parse_args(argv)
+    _isolate_state()
     if args.real:
         enable_real_mode()
     if (args.real and orchestrator is None) or (args.judge and judge is None):
@@ -401,6 +416,13 @@ def main(argv: list[str] | None = None, orchestrator: Any = None, judge: Any = N
 
     golden = report.get("golden")
     violated = bool(golden and golden["gate_violations"])
+    if args.strict and args.judge and calibration and calibration.get("calibrated"):
+        rates = {n: report[n].get("judge", {}).get("judge_pass_rate") for n in names}
+        if any(r is not None and r < JUDGE_GATE for r in rates.values()):
+            print(f"judge gate failed: pass rate {rates} < {JUDGE_GATE}")
+            violated = True
+    elif args.judge:
+        print("judge is informational only (uncalibrated or not --strict)")
     if args.real and not args.strict:
         return 0
     if args.real and any(report[n]["fallback_offline"] for n in names):

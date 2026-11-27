@@ -190,3 +190,34 @@ def test_api_key_never_logged(client, caplog):
         logger.removeHandler(caplog.handler)
     dump = " ".join(f"{r.getMessage()} {getattr(r, 'fields', '')}" for r in caplog.records)
     assert "leaky-secret-attempt" not in dump and DEMO_KEYS["cliente1988"] not in dump
+
+
+def test_failed_authentication_is_throttled(client, monkeypatch):
+    from app.security import auth as auth_mod
+
+    auth_mod._failures.clear()
+    _patch_settings(monkeypatch, "rate_limit_per_minute", 3)
+    codes = [client.post("/chat", json=QUESTION, headers={"X-API-Key": f"guess-{i}"}).status_code for i in range(6)]
+    assert codes[:3] == [401, 401, 401] and 429 in codes[3:]
+    auth_mod._failures.clear()
+
+
+def test_demo_keys_can_be_switched_off(client, monkeypatch):
+    _patch_settings(monkeypatch, "allow_demo_keys", False)
+    assert client.post("/chat", json=QUESTION, headers=auth("cliente1988")).status_code == 401
+
+
+def test_merchant_key_without_user_id_is_rejected(tmp_path, monkeypatch):
+    import json
+
+    from app.security.auth import _load_entries, hash_key
+
+    bad = tmp_path / "keys.json"
+    bad.write_text(json.dumps([{"key_sha256": hash_key("k"), "subject": "m", "role": "merchant", "user_id": None}]))
+    _load_entries.cache_clear()
+    assert _load_entries(str(bad)) == ()  # fail closed: an unbound merchant key would reopen the IDOR
+
+
+def test_unknown_conversation_id_is_404_not_created(client):
+    payload = {**QUESTION, "conversation_id": "squatted-id-0001"}
+    assert client.post("/chat", json=payload, headers=auth("cliente1988")).status_code == 404

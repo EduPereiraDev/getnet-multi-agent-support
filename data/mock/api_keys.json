@@ -3,24 +3,28 @@
     "key_sha256": "d7c1e7ed68de602800c7d5844e4627fd15a30780987302105b69726d3d6ddb17",
     "subject": "merchant:cliente1988",
     "role": "merchant",
-    "user_id": "cliente1988"
+    "user_id": "cliente1988",
+    "demo": true
   },
   {
     "key_sha256": "f9fd44a11d0c2de3c1ba26e2d88c45d8c678c4bf32636de48651b58f4ff4e504",
     "subject": "merchant:cliente2024",
     "role": "merchant",
-    "user_id": "cliente2024"
+    "user_id": "cliente2024",
+    "demo": true
   },
   {
     "key_sha256": "5a88ea3c89773b5e9dd0b4888112b5c6e837f60e5ebee7c2c4a987c7f3571296",
     "subject": "merchant:cliente0000",
     "role": "merchant",
-    "user_id": "cliente0000"
+    "user_id": "cliente0000",
+    "demo": true
   },
   {
     "key_sha256": "4a7c449d22a99026fac16a47621ff68792ff589f72334ea3950ce186a5615e9a",
     "subject": "op-demo",
     "role": "operator",
-    "user_id": null
+    "user_id": null,
+    "demo": true
   }
 ]

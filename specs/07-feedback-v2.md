@@ -122,5 +122,27 @@ Design: `app/evaluation.py` (`--real`, `--repeats`, `--judge`), `app/evals/judge
 
 - Demo API keys stand in for an IdP; no OIDC/mTLS in the case (documented upgrade path).
 - SQLite is single-node; production → Postgres with the same store interface.
-- Judge calibration labels were written by the developer (no external annotators); the held-out
-  set is "sealed" by process (authored separately, never used for tuning), not cryptographically.
+- Judge calibration labels were written by the developer (no external annotators, n=18 — small);
+  the held-out set is "sealed" by process (authored separately), not cryptographically.
+- **Held-out contamination (disclosed):** H06 revealed that Portuguese prompt injection was not
+  blocked; the guardrail was fixed (security first), so H06 no longer counts as unseen. The other
+  7 cases were never used for tuning; offline heuristics still miss 1 of them on purpose (H02/H05
+  routing phrasing) — the LLM router is evaluated on them in the real-model run.
+- Checkpoints are an audit trail / state snapshot per step; restart recovery covers history,
+  rolling summary, pending tickets and human replies, not resuming a half-executed turn.
+- Operators have a global role (any ticket); per-team scoping is a production concern.
+- Independent review findings and their fixes: see §6.
+
+## 6. Independent reviews (writer ≠ reviewer) and fixes
+
+Two read-only reviewers audited `attempt-2...attempt-3` (code/coverage and OWASP/LLM/LGPD).
+Fixed: operator case view `GET /operator/tickets/{id}` (merchant messages after escalation are
+visible); one unresolved ticket per conversation enforced by a partial unique index (concurrent
+escalations); merchant keys must be bound to a `user_id` (no latent fail-open); demo keys flagged
+and disabled with `ALLOW_DEMO_KEYS=false`; failed authentication throttled per IP and rate limit on
+every authenticated endpoint; memory rendered as JSON (a turn can't forge a `human_agent` line);
+CPF/card with spaces or dots masked; TTL purge runs hourly and spares open cases; client-chosen
+`conversation_id` rejected (404) — ids are server-generated; reply requires a claim by the same
+operator (atomic); `secure_delete` + WAL checkpoint on erasure; `data/state/` excluded from the
+image; eval CLI writes to an isolated store; calibrated judge can gate with `--strict`.
+Accepted/residual: per-merchant open-ticket cap, per-merchant LLM cost budget, encryption at rest.

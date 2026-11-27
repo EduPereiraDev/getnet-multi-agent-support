@@ -245,8 +245,8 @@ class Orchestrator:
         ticket_id = next((r.data["handoff_ticket"] for r in handoff if "handoff_ticket" in r.data), None)
         status: ConversationStatus = "active"
         if ticket_id:
-            store.create_ticket(ticket_id, conv.id, req.user_id, reason=triggers[0],
-                                summary=handoff[0].data.get("case_summary", check.masked_message))
+            ticket_id = store.create_ticket(ticket_id, conv.id, req.user_id, reason=triggers[0],
+                                            summary=handoff[0].data.get("case_summary", check.masked_message)).id
             store.set_status(conv.id, "awaiting_human")
             status = "awaiting_human"
         self._checkpoint(store, conv.id, trace_id, plan.steps, state, trace, "escalated" if ticket_id else "done")

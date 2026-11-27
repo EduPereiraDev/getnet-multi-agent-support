@@ -10,7 +10,7 @@ from app.memory.store import ConversationForbidden, TicketConflict, TicketNotFou
 from app.observability import configure_logging, log_event
 from app.orchestrator import Orchestrator
 from app.schemas import ChatRequest, ChatResponse, ConversationView, OperatorReply, Ticket
-from app.security.auth import Principal, require_merchant, require_operator, warn_if_auth_disabled
+from app.security.auth import DEV_SUBJECT, Principal, require_merchant, require_operator, warn_if_auth_disabled
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -45,6 +45,9 @@ def _check_rate_limit(client: str) -> None:
     window = _requests[client]
     while window and now - window[0] > 60:
         window.popleft()
+    if not window:
+        _requests.pop(client, None)  # idle callers don't accumulate keys (bounded memory)
+        window = _requests[client]
     if len(window) >= settings.rate_limit_per_minute:
         log_event("rate_limited", client=client)
         raise HTTPException(status_code=429, detail="Too many requests, please retry in a minute.")
@@ -59,7 +62,7 @@ def _rate_key(principal: Principal, request: Request) -> str:
 
 def _merchant_user_id(principal: Principal, claimed: str | None) -> str:
     """OWASP API1 (BOLA/IDOR): the user_id is bound to the key; the caller can't choose another one."""
-    if principal.user_id is None:  # AUTH_REQUIRED=false only: trust the request (dev)
+    if principal.subject == DEV_SUBJECT:  # AUTH_REQUIRED=false only: trust the request (dev)
         if not claimed:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="user_id is required")
         return claimed
@@ -109,9 +112,11 @@ def chat(
 @app.get("/conversations/{conversation_id}", response_model=ConversationView)
 def get_conversation(
     conversation_id: ConversationId,
+    request: Request,
     principal: Annotated[Principal, Depends(require_merchant)],
     user_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")] = None,
 ) -> ConversationView:
+    _check_rate_limit(_rate_key(principal, request))
     owner = _merchant_user_id(principal, user_id)
     try:
         view = get_store().view(conversation_id, owner)
@@ -125,10 +130,12 @@ def get_conversation(
 @app.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_conversation(
     conversation_id: ConversationId,
+    request: Request,
     principal: Annotated[Principal, Depends(require_merchant)],
     user_id: Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")] = None,
 ) -> Response:
     """LGPD art. 18 erasure: deletes turns, checkpoints and tickets of the merchant's conversation."""
+    _check_rate_limit(_rate_key(principal, request))
     owner = _merchant_user_id(principal, user_id)
     if not get_store().delete_conversation(conversation_id, owner):
         raise _conversation_not_found()
@@ -138,20 +145,46 @@ def delete_conversation(
 
 @app.get("/operator/tickets", response_model=list[Ticket])
 def list_tickets(
+    request: Request,
     principal: Annotated[Principal, Depends(require_operator)],
     status_filter: Annotated[Literal["open", "claimed", "resolved"] | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[Ticket]:
-    return get_store().list_tickets(status_filter)
+    _check_rate_limit(_rate_key(principal, request))
+    return get_store().list_tickets(status_filter, limit=limit, offset=offset)
+
+
+@app.get("/operator/tickets/{ticket_id}", response_model=ConversationView)
+def ticket_case(
+    ticket_id: TicketId, request: Request, principal: Annotated[Principal, Depends(require_operator)]
+) -> ConversationView:
+    """The case as the operator works it: ticket + masked conversation, including messages the merchant
+    sent after the escalation (need-to-know: only the conversation tied to this ticket)."""
+    _check_rate_limit(_rate_key(principal, request))
+    store = get_store()
+    ticket = store.get_ticket(ticket_id)
+    view = store.view(ticket.conversation_id, ticket.user_id) if ticket else None
+    if view is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    log_event("operator.view", ticket_id=ticket_id, operator=principal.subject)
+    return view
 
 
 def _ticket_error(exc: Exception) -> HTTPException:
     if isinstance(exc, TicketNotFound):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ticket already claimed or resolved")
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Ticket not claimed by you, claimed by another operator, or already resolved",
+    )
 
 
 @app.post("/operator/tickets/{ticket_id}/claim", response_model=Ticket)
-def claim_ticket(ticket_id: TicketId, principal: Annotated[Principal, Depends(require_operator)]) -> Ticket:
+def claim_ticket(
+    ticket_id: TicketId, request: Request, principal: Annotated[Principal, Depends(require_operator)]
+) -> Ticket:
+    _check_rate_limit(_rate_key(principal, request))
     try:
         ticket = get_store().claim_ticket(ticket_id, principal.subject)
     except (TicketNotFound, TicketConflict) as exc:
@@ -162,8 +195,12 @@ def claim_ticket(ticket_id: TicketId, principal: Annotated[Principal, Depends(re
 
 @app.post("/operator/tickets/{ticket_id}/reply", response_model=Ticket)
 def reply_ticket(
-    ticket_id: TicketId, body: OperatorReply, principal: Annotated[Principal, Depends(require_operator)]
+    ticket_id: TicketId,
+    body: OperatorReply,
+    request: Request,
+    principal: Annotated[Principal, Depends(require_operator)],
 ) -> Ticket:
+    _check_rate_limit(_rate_key(principal, request))
     # LGPD minimisation: operator text is PII-masked before storage (never blocked - it's staff).
     masked = check_input(body.message).masked_message
     try:

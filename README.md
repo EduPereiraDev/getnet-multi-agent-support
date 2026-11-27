@@ -32,7 +32,7 @@ Compare tags: `git diff attempt-2...attempt-3`.
 | Review gap | What exists now | Evidence |
 |---|---|---|
 | No authentication boundary (Security 5.5) | `X-API-Key` per merchant/operator (SHA-256 hashed, constant-time). Body `user_id` must match the key → **403**; other merchant's conversation → **404**; operator role for HITL endpoints | `tests/test_auth.py`, `scripts/smoke.sh` |
-| No conversation memory (Memory 2.0) | SQLite `ConversationStore`: `conversation_id`, history in every agent context, rolling summary, per-step checkpoints, restart recovery (Docker volume), TTL + LGPD erasure | `tests/test_memory.py`, `tests/test_memory_flow.py` |
+| No conversation memory (Memory 2.0) | SQLite `ConversationStore`: `conversation_id`, history in every agent context, rolling summary, per-step audit checkpoints, restart recovery of history/tickets/human replies (Docker volume), TTL + LGPD erasure | `tests/test_memory.py`, `tests/test_memory_flow.py` |
 | Escalation didn't close HITL (Human Oversight 5.0) | Persisted ticket → conversation **interrupted** (`awaiting_human`) → operator lists, **claims**, **replies** → reply stored as a `human_agent` turn → next turn **resumes** with the human answer in the agents' context | `tests/test_hitl_api.py` |
 | Plan-once orchestration (7.4) | **Supervisor** observes every step (confidence, tool failures, offline terminal, decline code, missing evidence) and decides `continue / add_step / switch / escalate`, bounded and loop-free; decisions returned in `plan_trace` | `tests/test_supervisor.py` |
 | No real-model semantic eval (8.5) | `--real --repeats N --judge`: repeated Claude runs, pass^k consistency, LLM judge (different model) calibrated against human labels (Cohen's κ gate), separate held-out set | `reports/`, `tests/evals/test_judge.py` |
@@ -81,6 +81,7 @@ make run            # uvicorn on :8000
 | `ESCALATION_CONFIDENCE` | `0.45` | Below this confidence the request is handed to a human |
 
 | `AUTH_REQUIRED` | `true` | API-key authentication (`false` only for local experiments) |
+| `ALLOW_DEMO_KEYS` | `true` | The published demo keys authenticate (startup warning); set `false` in any real deployment |
 | `API_KEYS_FILE` | `data/mock/api_keys.json` | Hashed demo keys → principal (merchant `user_id` or operator) |
 | `STATE_DB` | `data/state/conversations.db` | SQLite store: conversations, checkpoints, HITL tickets (Docker volume `state`) |
 | `MEMORY_HISTORY_TURNS` / `MEMORY_SUMMARY_AFTER` | `6` / `8` | Turns given to the agents / when older turns fold into the rolling summary |
@@ -109,8 +110,9 @@ IdP/gateway behind the same dependency):
 | `GET /conversations/{id}` | owner merchant | Masked turns, summary, status, ticket (incl. the human reply) |
 | `DELETE /conversations/{id}` | owner merchant | LGPD erasure of the conversation |
 | `GET /operator/tickets?status=open` | operator | Human-handoff queue |
+| `GET /operator/tickets/{id}` | operator | The case: ticket + masked conversation, incl. messages sent after the escalation |
 | `POST /operator/tickets/{id}/claim` | operator | Take the case (409 if taken/resolved) |
-| `POST /operator/tickets/{id}/reply` | operator | `{message, resolve}` → stored as `human_agent` turn, conversation resumes |
+| `POST /operator/tickets/{id}/reply` | operator (claim owner) | `{message, resolve}` → stored as `human_agent` turn, conversation resumes |
 | `GET /health` | public | Liveness + mode |
 
 ## 2. Tests and evaluation
@@ -200,7 +202,7 @@ The router's plan is a starting point, not a script. After **every** step the su
 |---|---|
 | Support found an **offline terminal** / a **decline code**, and no knowledge step is planned | `add_step` → Knowledge with a targeted instruction (official troubleshooting / what code 51 means) |
 | Knowledge found no evidence, but the question is about the merchant's own account | `switch` → Support |
-| Agent failed, tool failed, `needs_human` or no evidence at all | `escalate` (single handoff) |
+| Agent raised / returned zero confidence, `needs_human`, low step confidence, or no evidence at all | `escalate` (single handoff) |
 | Result is good | `continue` / `stop` |
 
 Rules run in both modes (offline and as a safety net); in LLM mode a cheap Claude critic may propose

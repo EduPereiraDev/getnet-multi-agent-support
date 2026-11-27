@@ -45,3 +45,9 @@ def test_portuguese_and_paraphrased_injection_blocked(message):
 )
 def test_injection_patterns_do_not_block_normal_questions(message):
     assert not check_input(message).blocked
+
+
+@pytest.mark.parametrize("text", ["meu CPF é 123 456 789 09", "cartão 4111.1111.1111.1111 recusado"])
+def test_pii_with_spaces_or_dots_is_masked(text):
+    masked, found = mask_pii(text)
+    assert found and not any(ch.isdigit() for ch in masked.split("é")[-1].replace("recusado", ""))

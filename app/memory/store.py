@@ -8,6 +8,7 @@ the orchestrator or the API.
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -56,7 +57,11 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
+-- At most one unresolved ticket per conversation, even under concurrent requests (REQ-20).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_ticket ON tickets(conversation_id) WHERE status != 'resolved';
 """
+
+PURGE_EVERY_S = 3600
 
 
 class ConversationForbidden(Exception):
@@ -76,14 +81,17 @@ def _now() -> str:
 
 
 class ConversationStore:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, ttl_days: int | None = None) -> None:
         self.path = str(path)
+        self.ttl_days = ttl_days
+        self._last_purge = 0.0
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
+        self._db.execute("PRAGMA secure_delete = ON")  # erased conversations don't linger in free pages (LGPD)
         if self.path != ":memory:":
             self._db.execute("PRAGMA journal_mode = WAL")
         self._db.executescript(SCHEMA)
@@ -112,11 +120,15 @@ class ConversationStore:
         return Conversation(**dict(row))
 
     def get_or_create(self, conversation_id: str | None, user_id: str) -> Conversation:
+        """Continue an owned conversation or start a new one. Ids are always server-generated: an
+        unknown or foreign id raises ConversationForbidden (API → 404), so ids can't be squatted."""
+        self._maybe_purge()
         if conversation_id:
             conv = self.get(conversation_id, user_id)
-            if conv is not None:
-                return conv
-        cid = conversation_id or f"conv_{uuid.uuid4().hex[:16]}"
+            if conv is None:
+                raise ConversationForbidden(conversation_id)
+            return conv
+        cid = f"conv_{uuid.uuid4().hex[:16]}"
         now = _now()
         self._exec(
             "INSERT INTO conversations (id, user_id, status, summary, created_at, updated_at) "
@@ -133,11 +145,27 @@ class ConversationStore:
 
     def delete_conversation(self, conversation_id: str, user_id: str) -> bool:
         """LGPD art. 18 erasure: removes turns, checkpoints and tickets of the owner's conversation."""
-        return self._exec("DELETE FROM conversations WHERE id = ? AND user_id = ?", conversation_id, user_id) > 0
+        deleted = self._exec("DELETE FROM conversations WHERE id = ? AND user_id = ?", conversation_id, user_id) > 0
+        if deleted and self.path != ":memory:":
+            with self._lock:
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return deleted
 
     def purge_expired(self, ttl_days: int) -> int:
+        """Retention: drops conversations idle for longer than the TTL, except cases still with a human."""
         cutoff = (datetime.now(UTC) - timedelta(days=ttl_days)).isoformat(timespec="seconds")
-        return self._exec("DELETE FROM conversations WHERE updated_at < ?", cutoff)
+        return self._exec(
+            "DELETE FROM conversations WHERE updated_at < ? AND id NOT IN "
+            "(SELECT conversation_id FROM tickets WHERE status != 'resolved')",
+            cutoff,
+        )
+
+    def _maybe_purge(self) -> None:
+        """Runs the TTL purge at most once per hour inside long-lived processes (not only at startup)."""
+        if self.ttl_days is None or time.monotonic() - self._last_purge < PURGE_EVERY_S:
+            return
+        self._last_purge = time.monotonic()
+        self.purge_expired(self.ttl_days)
 
     def view(self, conversation_id: str, user_id: str) -> ConversationView | None:
         conv = self.get(conversation_id, user_id)
@@ -195,23 +223,32 @@ class ConversationStore:
 
     # -- tickets (human in the loop) ------------------------------------------------------
     def create_ticket(self, ticket_id: str, conversation_id: str, user_id: str, reason: str, summary: str) -> Ticket:
+        """Creates the case, or returns the conversation's unresolved one (concurrent escalations)."""
         now = _now()
-        self._exec(
-            "INSERT INTO tickets (id, conversation_id, user_id, status, reason, summary, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
-            ticket_id, conversation_id, user_id, reason, summary, now, now,
-        )
+        try:
+            self._exec(
+                "INSERT INTO tickets (id, conversation_id, user_id, status, reason, summary, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+                ticket_id, conversation_id, user_id, reason, summary, now, now,
+            )
+        except sqlite3.IntegrityError:
+            existing = self.open_ticket_for(conversation_id)
+            if existing is None:
+                raise
+            return existing
         return self.get_ticket(ticket_id)  # type: ignore[return-value]
 
     def get_ticket(self, ticket_id: str) -> Ticket | None:
         row = self._one("SELECT * FROM tickets WHERE id = ?", ticket_id)
         return Ticket(**dict(row)) if row else None
 
-    def list_tickets(self, status: str | None = None) -> list[Ticket]:
+    def list_tickets(self, status: str | None = None, limit: int = 50, offset: int = 0) -> list[Ticket]:
         if status:
-            rows = self._all("SELECT * FROM tickets WHERE status = ? ORDER BY created_at", status)
+            rows = self._all(
+                "SELECT * FROM tickets WHERE status = ? ORDER BY created_at LIMIT ? OFFSET ?", status, limit, offset
+            )
         else:
-            rows = self._all("SELECT * FROM tickets ORDER BY created_at")
+            rows = self._all("SELECT * FROM tickets ORDER BY created_at LIMIT ? OFFSET ?", limit, offset)
         return [Ticket(**dict(r)) for r in rows]
 
     def latest_ticket(self, conversation_id: str) -> Ticket | None:
@@ -239,18 +276,24 @@ class ConversationStore:
         return self.get_ticket(ticket_id)  # type: ignore[return-value]
 
     def reply_ticket(self, ticket_id: str, operator: str, message: str, resolve: bool = True) -> Ticket:
-        """Stores the human reply as a `human_agent` turn and resumes the conversation when resolved."""
-        ticket = self.get_ticket(ticket_id)
-        if ticket is None:
-            raise TicketNotFound(ticket_id)
-        if ticket.status == "resolved" or (ticket.status == "claimed" and ticket.operator != operator):
-            raise TicketConflict(ticket_id)
+        """Stores the human reply as a `human_agent` turn and resumes the conversation when resolved.
+        Only the operator who claimed the case can answer it (atomic conditional update)."""
         status = "resolved" if resolve else "claimed"
-        self._exec(
-            "UPDATE tickets SET status = ?, operator = ?, reply = ?, updated_at = ? WHERE id = ?",
-            status, operator, message, _now(), ticket_id,
-        )
-        self.append(ticket.conversation_id, "human_agent", message)
+        with self._lock:
+            row = self._db.execute("SELECT conversation_id FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                raise TicketNotFound(ticket_id)
+            updated = self._db.execute(
+                "UPDATE tickets SET status = ?, reply = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'claimed' AND operator = ?",
+                (status, message, _now(), ticket_id, operator),
+            ).rowcount
+            if updated == 0:
+                raise TicketConflict(ticket_id)
+            conversation_id = row["conversation_id"]
+        ticket = self.get_ticket(ticket_id)
+        assert ticket is not None
+        self.append(conversation_id, "human_agent", message)
         if resolve:
             self.set_status(ticket.conversation_id, "active")
         return self.get_ticket(ticket_id)  # type: ignore[return-value]
@@ -259,6 +302,4 @@ class ConversationStore:
 @lru_cache
 def get_store() -> ConversationStore:
     settings = get_settings()
-    store = ConversationStore(settings.state_db)
-    store.purge_expired(settings.conversation_ttl_days)
-    return store
+    return ConversationStore(settings.state_db, ttl_days=settings.conversation_ttl_days)

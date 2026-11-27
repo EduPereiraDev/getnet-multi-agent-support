@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     # Identity (attempt 3): API key per merchant/operator, stored as SHA-256 hashes.
     auth_required: bool = True
     api_keys_file: Path = DATA_DIR / "mock" / "api_keys.json"
+    allow_demo_keys: bool = True  # set false in any real deployment: entries flagged "demo" stop authenticating
 
     # Memory & state: SQLite store for conversations, checkpoints and human-handoff tickets.
     state_db: Path = DATA_DIR / "state" / "conversations.db"

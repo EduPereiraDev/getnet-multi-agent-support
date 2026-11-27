@@ -55,3 +55,33 @@ def test_erasure_and_ttl(store):
     assert store.get(conv.id, "cliente1988") is None
     store.get_or_create(None, "cliente1988")
     assert store.purge_expired(ttl_days=-1) == 1
+
+
+def test_one_unresolved_ticket_per_conversation(store):
+    conv = store.get_or_create(None, "cliente1988")
+    first = store.create_ticket("HUM-AAAA0001", conv.id, "cliente1988", "handoff", "case")
+    second = store.create_ticket("HUM-AAAA0002", conv.id, "cliente1988", "handoff", "case")  # concurrent retry
+    assert second.id == first.id
+    assert len(store.list_tickets()) == 1
+
+
+def test_reply_needs_claim_by_same_operator(store):
+    conv = store.get_or_create(None, "cliente1988")
+    store.create_ticket("HUM-AAAA0003", conv.id, "cliente1988", "handoff", "case")
+    with pytest.raises(TicketConflict):
+        store.reply_ticket("HUM-AAAA0003", "op-ana", "hi")  # not claimed
+    store.claim_ticket("HUM-AAAA0003", "op-ana")
+    with pytest.raises(TicketConflict):
+        store.reply_ticket("HUM-AAAA0003", "op-bruno", "hi")  # someone else's case
+
+
+def test_unknown_conversation_id_is_never_created(store):
+    with pytest.raises(ConversationForbidden):
+        store.get_or_create("client-chosen-id", "cliente1988")
+
+
+def test_purge_keeps_cases_still_with_a_human(store):
+    conv = store.get_or_create(None, "cliente1988")
+    store.create_ticket("HUM-AAAA0004", conv.id, "cliente1988", "handoff", "case")
+    assert store.purge_expired(ttl_days=-1) == 0
+    assert store.get(conv.id, "cliente1988") is not None
