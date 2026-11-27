@@ -10,7 +10,9 @@ import re
 import unicodedata
 from typing import Any
 
+from app.agents.router import resolve_follow_up
 from app.config import get_settings
+from app.memory.summary import render_memory
 from app.rag.store import Chunk, get_retriever
 from app.schemas import AgentContext, AgentResult, Source, ToolCall
 from app.tools import web_tools
@@ -167,7 +169,8 @@ class KnowledgeAgent:
     name = "knowledge"
 
     def run(self, ctx: AgentContext) -> AgentResult:
-        text = ctx.masked_message
+        # Vague follow-ups ("and how much does it cost?") are resolved against the previous user turn.
+        text, _ = resolve_follow_up(ctx.masked_message, ctx.history)
         if is_weather(text):
             return self._weather(text)
         if is_fx(text):
@@ -182,7 +185,7 @@ class KnowledgeAgent:
             except Exception as exc:  # noqa: BLE001 - any LLM failure degrades to offline
                 log.warning("knowledge LLM path failed, falling back to offline: %s", exc)
         if chunks:
-            return self._extractive(ctx, chunks, rag_call)
+            return self._extractive(ctx, text, chunks, rag_call)
         return self._web_fallback(text, rag_call)
 
     # General-purpose tools ----------------------------------------------------------------
@@ -281,8 +284,10 @@ class KnowledgeAgent:
 
         context = "\n\n".join(f"[{i}] {c.title} ({c.url})\n{c.text}" for i, c in enumerate(chunks, 1))
         previous = "\n\n".join(f"[{r.agent}] {r.answer}" for r in ctx.previous)
+        memory = render_memory(ctx.history, ctx.summary)
         user_text = (
-            f"Question:\n{ctx.masked_message}\n\n"
+            (f"{memory}\n\n" if memory else "")
+            + f"Question:\n{ctx.masked_message}\n\n"
             f"Context chunks (Getnet official content):\n{context or '(no matching content)'}\n\n"
             + (f"Earlier agent outputs (do not repeat them, add official guidance):\n{previous}\n\n" if previous else "")
             + f"Focus for this step: {ctx.instruction or 'answer the question with citations'}"
@@ -312,8 +317,8 @@ class KnowledgeAgent:
         )
 
     # Getnet knowledge: offline extractive path --------------------------------------------
-    def _extractive(self, ctx: AgentContext, chunks: list[Chunk], rag_call: ToolCall) -> AgentResult:
-        query = f"{ctx.masked_message} {ctx.instruction}".strip()
+    def _extractive(self, ctx: AgentContext, text: str, chunks: list[Chunk], rag_call: ToolCall) -> AgentResult:
+        query = f"{text} {ctx.instruction}".strip()
         # Keep only chunks reasonably close to the best hit; weak tail hits add noise.
         relevant = [c for c in chunks if c.score >= chunks[0].score * RELEVANCE_RATIO] or chunks[:1]
         sentences, used = select_sentences(query, relevant)

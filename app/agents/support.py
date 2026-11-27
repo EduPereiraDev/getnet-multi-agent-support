@@ -7,14 +7,19 @@ deterministically and renders a templated answer with the merchant's real number
 import logging
 from typing import Any
 
+from app.agents.router import resolve_follow_up
 from app.config import get_settings
+from app.memory.summary import render_memory
 from app.schemas import AgentContext, AgentResult, ToolCall
 from app.tools.support_tools import SUPPORT_TOOLS, CustomerNotFound, get_customer_profile, run_support_tool
 
 log = logging.getLogger(__name__)
 
 INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "terminal": ("connect", "internet", "offline", "wifi", "wi-fi", "signal", "chip", "conecta", "sinal"),
+    "terminal": (
+        "connect", "internet", "offline", "wifi", "wi-fi", "signal", "chip", "conecta", "sinal",
+        "not working", "não funciona", "nao funciona",
+    ),
     "decline": ("decline", "declined", "error", "negad", "recusad", "erro"),
     "settlement": (
         "deposit", "deposited", "receive", "paid", "money", "sales", "recebíveis", "receber", "depósito",
@@ -62,10 +67,12 @@ class SupportAgent:
         from app.llm.client import get_llm, load_prompt
 
         tools = [{"name": n, **spec} for n, (_fn, spec) in SUPPORT_TOOLS.items()]
+        memory = render_memory(ctx.history, ctx.summary)
         user_text = (
             f"Merchant user_id: {ctx.user_id}\n"
             f"Focus for this step: {ctx.instruction or 'resolve the merchant request'}\n\n"
-            f"Merchant message:\n{ctx.masked_message}"
+            + (f"{memory}\n\n" if memory else "")
+            + f"Merchant message:\n{ctx.masked_message}"
         )
         answer, calls = get_llm().run_tools(
             load_prompt("support"),
@@ -95,7 +102,9 @@ class SupportAgent:
         return result
 
     def _run_offline(self, ctx: AgentContext, profile: dict[str, Any]) -> AgentResult:
-        intent = detect_intent(ctx.masked_message)
+        # Vague follow-ups ("how do I fix it?") borrow the intent of the previous user turn.
+        text, _ = resolve_follow_up(ctx.masked_message, ctx.history)
+        intent = detect_intent(text)
         calls: list[ToolCall] = []
         handlers = {"settlement": self._settlement, "terminal": self._terminal, "decline": self._decline}
         if intent in handlers:
