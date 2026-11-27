@@ -128,6 +128,42 @@ def test_escalation_answer_is_appended_last():
     assert res.escalated and res.handoff_ticket.startswith("HUM-")
     assert res.agents == ["router", "escalation"]
     assert res.handoff_ticket in res.answer
+    assert res.conversation_status == "awaiting_human" and res.conversation_id
+    assert [d.decision for d in res.plan_trace] == ["escalate"]
+
+
+def test_planned_steps_have_supervisor_decisions():
+    res = _ask(S05)
+    assert [(d.step, d.agent, d.decision) for d in res.plan_trace] == [
+        (1, "support", "continue"),
+        (2, "knowledge", "stop"),
+    ]
+    assert "offline terminal: Get Smart" in res.plan_trace[0].observation
+
+
+def test_llm_composer_receives_conversation_memory(llm_mode, monkeypatch, tmp_path):
+    from app.memory.store import ConversationStore
+
+    store = ConversationStore(tmp_path / "s.db")
+    monkeypatch.setattr(router_mod, "get_llm", lambda: FakeLLM(error=LLMUnavailable("down")))
+    monkeypatch.setattr(KnowledgeAgent, "run", _knowledge_with_source)
+    payloads = []
+
+    class Capture(FakeLLM):
+        def structured(self, system, user, schema, model=None):
+            payloads.append(user)
+            return orch_mod.ComposedAnswer(answer="Merged answer.")
+
+    monkeypatch.setattr(orch_mod, "get_llm", lambda: Capture())
+    first = Orchestrator().handle(ChatRequest(message=S05, user_id="cliente1988"), store)
+    store.create_ticket("HUM-TEST0100", first.conversation_id, "cliente1988", "handoff", "case")
+    store.reply_ticket("HUM-TEST0100", "op-ana", "Replacement shipped.")
+    res = Orchestrator().handle(
+        ChatRequest(message=S05, user_id="cliente1988", conversation_id=first.conversation_id), store
+    )
+    assert res.answer == "Merged answer."  # LLM composer relays the reply itself; no deterministic prefix
+    assert res.plan_trace[0].decision == "resume"
+    assert "human_agent (Getnet specialist): Replacement shipped." in payloads[-1]
 
 
 # --- Graceful degradation -----------------------------------------------------
