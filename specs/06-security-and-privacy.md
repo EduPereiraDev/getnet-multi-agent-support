@@ -23,7 +23,7 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 
 | Item | Status | Control / evidence |
 |---|---|---|
-| A01 Broken access control | **Limitation (documented)** | No authentication: `user_id` comes from the body, as specified by the brief. Tools are bound to that id server-side (`run_support_tool(name, ctx.user_id, args)`), so the model can never switch merchants. **Production:** take the identity from a verified token (OAuth2/JWT or mTLS at the gateway) and ignore the body field. |
+| A01 Broken access control | **Enforced (attempt 3)** | Every `/chat`, `/conversations/*` and `/operator/*` call needs an `X-API-Key` (401 otherwise). The key resolves to a `Principal` (merchant or operator); the body `user_id` must match the merchant bound to the key (**403** otherwise — closes the IDOR flagged in the review), conversations of another merchant answer **404** (no enumeration), operator endpoints need the `operator` role. Tools stay bound server-side to the authenticated id, so neither the caller nor the model can switch merchants. Keys are stored only as SHA-256 hashes and compared in constant time. **Production:** the same dependency verifies an OIDC/JWT or mTLS identity at the gateway. |
 | A03 Injection | Enforced | No SQL or shell. Web-tool params are encoded by httpx. `user_id` must match `^[A-Za-z0-9_-]{1,64}$` (422 otherwise). |
 | A04 Insecure design | Enforced | Router plans capped at 3 steps. Tool loop budget of 5. Per-IP rate limit (`RATE_LIMIT_PER_MINUTE`, 429). Human handoff on low confidence or failure. |
 | A05 Security misconfiguration | Enforced | `nosniff`, `X-Frame-Options: DENY` and `Cache-Control: no-store` on every response. `/docs` can be turned off (`EXPOSE_DOCS=false`). Raw exception text is never returned (`tool_error`). The image has no dev deps or tests. `.dockerignore` keeps out `.env` and `.git`. Container runs as non-root. |
@@ -41,25 +41,27 @@ merchant tools ──► user_id bound server-side ──► answer ──► ou
 | LLM05 Improper output handling | Enforced | Answers are plain JSON text, never executed or rendered as HTML by the API. Sources come from the curated corpus and fixed APIs. |
 | LLM06 Excessive agency | Enforced | Support tools are read-only except `create_support_ticket` (mock). `user_id` is injected by the server, never by the model. The loop has a budget, and an answer with no successful tool call is rejected. |
 | LLM07 System prompt leakage | Enforced | Prompts hold no secrets, and they instruct the model not to reveal themselves. |
-| LLM10 Unbounded consumption | Enforced | Message ≤ 2,000 chars. Plans ≤ 3 steps. ≤ 5 tool iterations. 30 s timeout with 1 retry. Rate limit per IP. **Production:** gateway quotas per authenticated merchant, plus a cost budget alert. |
+| LLM10 Unbounded consumption | Enforced | Message ≤ 2,000 chars. Router plans ≤ 3 steps; supervisor replanning bounded by `MAX_PLAN_STEPS`/`MAX_REPLANS` plus a step fingerprint (no loops). ≤ 5 tool iterations. 30 s timeout with 1 retry. Rate limit per authenticated principal (IP fallback). **Production:** gateway quotas per authenticated merchant, plus a cost budget alert. |
 
 ## 4. LGPD
 
 | Article | Status | How |
 |---|---|---|
-| Art. 6 I–III (finalidade, adequação, necessidade) | Enforced | Data is used only to answer the merchant's own request. Agents get only the masked message plus the tool data the intent needs; the raw message is dropped right after the guardrail. No conversation storage. |
-| Art. 6 VII / Art. 46 (segurança, prevenção) | Enforced + limitation | Masking at input, output and logs. Rate limiting, headers, non-root container, secrets only via env (`.env` is git- and docker-ignored). Missing authentication is the documented gap (A01). |
+| Art. 6 I–III (finalidade, adequação, necessidade) | Enforced | Data is used only to answer the merchant's own request. Agents get only the masked message plus the tool data the intent needs; the raw message is dropped right after the guardrail. Conversation memory (attempt 3) stores **only masked turns**, operator replies are masked too, and conversations expire after `CONVERSATION_TTL_DAYS` (30). |
+| Art. 6 VII / Art. 46 (segurança, prevenção) | Enforced + limitation | Masking at input, output and logs. Rate limiting, headers, non-root container, secrets only via env (`.env` is git- and docker-ignored). API-key authentication with merchant binding and operator role (A01); state DB on a dedicated volume owned by the non-root user. |
 | Art. 6 VI / Art. 9 (transparência) | Documented | This spec and the README list what is processed and where it goes. Answers cite their sources. |
 | Art. 33 (transferência internacional) | **Limitation (documented)** | In LLM mode, the masked message and the tool results the answer needs (business name, amounts, terminal serials) are sent to Anthropic (outside Brazil). **Production:** a DPA with standard contractual clauses (art. 33 II), the zero-data-retention option, or a region-pinned deployment. Offline mode sends nothing out. |
 | Art. 37 (registro das operações) | Partial | `trace_id`-correlated spans exist. **Production:** a processing record (RoPA) and an access log of merchant id and tools used, with restricted access. |
-| Art. 18 (direitos do titular) | N/A here | No personal data is persisted (mock repository, stateless API). **Production:** access, correction and deletion flows owned by the system of record. |
+| Art. 18 (direitos do titular) | Enforced (conversation data) | The merchant can read (`GET /conversations/{id}`) and erase (`DELETE /conversations/{id}`) its own conversation, including turns, checkpoints and tickets. **Production:** the same flows for the system of record. |
 | Art. 48 (comunicação de incidentes) | Out of scope | Belongs to the company's incident process (DPO + ANPD). Alerting hooks are in specs/04 §4. |
 
 ## 5. Residual risks (accepted for the challenge)
 
-1. No authentication or authorisation: any caller can query any mock merchant.
+1. Demo API keys stand in for an identity provider (no OIDC/mTLS, no key rotation endpoint); keys are hashed and merchant-bound, but issuance is a JSON file.
 2. Regex PII and injection detection is best-effort: it does not catch names, addresses or bank
    accounts.
 3. An in-process rate limiter is per instance; production needs gateway quotas.
 4. No lockfile or base-image digest.
 5. International transfer to the LLM provider needs a legal basis before production.
+6. SQLite state is single-node; horizontal scaling needs Postgres (same `ConversationStore` interface).
+7. Memory is a new injection surface (stored turns re-enter prompts): turns are masked, the input guardrail runs before storage, and prompts treat history as untrusted context — still best-effort like any LLM01 control.

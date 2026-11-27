@@ -20,7 +20,22 @@ an API key.
 > [tasks](specs/03-tasks.md) ·
 > [testing & evaluation](specs/04-testing-and-evaluation.md) ·
 > [execution plan & coverage matrix](specs/05-execution-plan.md) ·
-> [security & privacy (OWASP · LGPD)](specs/06-security-and-privacy.md)
+> [security & privacy (OWASP · LGPD)](specs/06-security-and-privacy.md) ·
+> [**attempt 3: feedback → changes**](specs/07-feedback-v2.md)
+
+### Attempt 3 — what changed after the 7.7/10 review
+
+Same architecture and contract (`POST /chat {message, user_id}`), plus the five gaps the review
+flagged, each traced requirement → design → task → test in [`specs/07`](specs/07-feedback-v2.md).
+Compare tags: `git diff attempt-2...attempt-3`.
+
+| Review gap | What exists now | Evidence |
+|---|---|---|
+| No authentication boundary (Security 5.5) | `X-API-Key` per merchant/operator (SHA-256 hashed, constant-time). Body `user_id` must match the key → **403**; other merchant's conversation → **404**; operator role for HITL endpoints | `tests/test_auth.py`, `scripts/smoke.sh` |
+| No conversation memory (Memory 2.0) | SQLite `ConversationStore`: `conversation_id`, history in every agent context, rolling summary, per-step checkpoints, restart recovery (Docker volume), TTL + LGPD erasure | `tests/test_memory.py`, `tests/test_memory_flow.py` |
+| Escalation didn't close HITL (Human Oversight 5.0) | Persisted ticket → conversation **interrupted** (`awaiting_human`) → operator lists, **claims**, **replies** → reply stored as a `human_agent` turn → next turn **resumes** with the human answer in the agents' context | `tests/test_hitl_api.py` |
+| Plan-once orchestration (7.4) | **Supervisor** observes every step (confidence, tool failures, offline terminal, decline code, missing evidence) and decides `continue / add_step / switch / escalate`, bounded and loop-free; decisions returned in `plan_trace` | `tests/test_supervisor.py` |
+| No real-model semantic eval (8.5) | `--real --repeats N --judge`: repeated Claude runs, pass^k consistency, LLM judge (different model) calibrated against human labels (Cohen's κ gate), separate held-out set | `reports/`, `tests/evals/test_judge.py` |
 
 ---
 
@@ -36,9 +51,9 @@ docker compose up --build       # API on http://localhost:8000
 Plain Docker: `docker build -t getnet-agents . && docker run -p 8000:8000 --env-file .env getnet-agents`
 
 ```bash
-curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' -H 'X-API-Key: demo-cliente1988-key' \
   -d '{"message": "My card machine won'"'"'t connect to the internet, what should I do?", "user_id": "cliente1988"}'
-./scripts/smoke.sh               # runs the 10 scenarios from the brief against the running API
+./scripts/smoke.sh               # the 10 brief scenarios + auth checks against the running API
 ```
 
 OpenAPI docs: http://localhost:8000/docs · Health: http://localhost:8000/health (reports `mode`).
@@ -65,8 +80,38 @@ make run            # uvicorn on :8000
 | `RAG_TOP_K`, `RAG_MIN_SCORE` | `4`, `0.08` | Retrieval parameters |
 | `ESCALATION_CONFIDENCE` | `0.45` | Below this confidence the request is handed to a human |
 
+| `AUTH_REQUIRED` | `true` | API-key authentication (`false` only for local experiments) |
+| `API_KEYS_FILE` | `data/mock/api_keys.json` | Hashed demo keys → principal (merchant `user_id` or operator) |
+| `STATE_DB` | `data/state/conversations.db` | SQLite store: conversations, checkpoints, HITL tickets (Docker volume `state`) |
+| `MEMORY_HISTORY_TURNS` / `MEMORY_SUMMARY_AFTER` | `6` / `8` | Turns given to the agents / when older turns fold into the rolling summary |
+| `CONVERSATION_TTL_DAYS` | `30` | Retention of stored (masked) conversations |
+| `MAX_PLAN_STEPS` / `MAX_REPLANS` | `4` / `2` | Bounds of the supervisor's replanning |
+| `JUDGE_MODEL` | `claude-sonnet-5-5` | LLM judge for the real-model eval (different from the generator) |
+
 Mock merchants: `cliente1988` (bakery in Porto Alegre: one offline Get Smart, declined transactions,
-settlements) and `cliente2024`. Any other `user_id` → the system asks for a human.
+settlements) and `cliente2024`. `cliente0000` is authenticated but has no profile → the system asks for a human.
+
+**Demo API keys** (hashed in [`data/mock/api_keys.json`](data/mock/api_keys.json); production uses an
+IdP/gateway behind the same dependency):
+
+| Key | Principal |
+|---|---|
+| `demo-cliente1988-key` | merchant `cliente1988` |
+| `demo-cliente2024-key` | merchant `cliente2024` |
+| `demo-cliente0000-key` | merchant `cliente0000` (no profile) |
+| `demo-operator-key` | human operator `op-demo` (HITL endpoints) |
+
+### Endpoints
+
+| Method & path | Who | Purpose |
+|---|---|---|
+| `POST /chat` | merchant | `{message, user_id, conversation_id?}` → answer + `conversation_id` + `plan_trace` |
+| `GET /conversations/{id}` | owner merchant | Masked turns, summary, status, ticket (incl. the human reply) |
+| `DELETE /conversations/{id}` | owner merchant | LGPD erasure of the conversation |
+| `GET /operator/tickets?status=open` | operator | Human-handoff queue |
+| `POST /operator/tickets/{id}/claim` | operator | Take the case (409 if taken/resolved) |
+| `POST /operator/tickets/{id}/reply` | operator | `{message, resolve}` → stored as `human_agent` turn, conversation resumes |
+| `GET /health` | public | Liveness + mode |
 
 ## 2. Tests and evaluation
 
@@ -140,6 +185,50 @@ flowchart LR
 **Communication mechanism**: in-process orchestration with typed Pydantic messages (`RoutePlan`,
 `AgentContext`, `AgentResult`). It is deterministic and traceable, and it needs no infrastructure.
 The `Agent` contract is transport-agnostic, so the same messages could move to a queue or event bus.
+
+### Adaptive orchestration (supervisor: observe → critique → replan)
+
+The router's plan is a starting point, not a script. After **every** step the supervisor
+([`app/agents/supervisor.py`](app/agents/supervisor.py)) looks at the result and decides:
+
+| Observation | Decision |
+|---|---|
+| Support found an **offline terminal** / a **decline code**, and no knowledge step is planned | `add_step` → Knowledge with a targeted instruction (official troubleshooting / what code 51 means) |
+| Knowledge found no evidence, but the question is about the merchant's own account | `switch` → Support |
+| Agent failed, tool failed, `needs_human` or no evidence at all | `escalate` (single handoff) |
+| Result is good | `continue` / `stop` |
+
+Rules run in both modes (offline and as a safety net); in LLM mode a cheap Claude critic may propose
+extra steps. Replanning is bounded (`MAX_PLAN_STEPS`, `MAX_REPLANS`) and a fingerprint stops the same
+step from running twice. Every decision is returned in `plan_trace`.
+
+### Conversation memory and human-in-the-loop
+
+```mermaid
+sequenceDiagram
+    participant M as Merchant (X-API-Key)
+    participant O as Orchestrator
+    participant S as ConversationStore (SQLite)
+    participant H as Operator (X-API-Key, role operator)
+    M->>O: POST /chat {message, user_id, conversation_id?}
+    O->>S: load history + rolling summary, append masked turn
+    O->>O: router → agents ↔ supervisor (checkpoint per step)
+    O->>S: escalation → ticket HUM-… (open), conversation awaiting_human
+    M->>O: new message while awaiting_human
+    O-->>M: interrupt: "case HUM-… is with a specialist" (agents paused)
+    H->>S: GET /operator/tickets → claim → reply
+    S->>S: reply stored as human_agent turn, ticket resolved, conversation active
+    M->>O: next message
+    O->>O: resume: agents see the specialist's reply in their context
+```
+
+- **Memory**: every answer returns a `conversation_id`; sending it back loads the last
+  `MEMORY_HISTORY_TURNS` turns plus a rolling summary into every agent (router follow-ups like
+  *"how do I fix it?"* resolve from memory). Only masked text is stored. State survives restarts
+  (Docker volume `state`).
+- **HITL**: a handoff persists a ticket with a case summary and **interrupts** the agents for that
+  conversation (no duplicate tickets). The operator claims and replies through authenticated
+  endpoints; the reply is masked, stored as a `human_agent` turn and the conversation **resumes**.
 
 ### Response
 
