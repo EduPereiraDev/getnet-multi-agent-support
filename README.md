@@ -116,9 +116,11 @@ IdP/gateway behind the same dependency):
 ## 2. Tests and evaluation
 
 ```bash
-make test           # 122 tests, fully offline (no key, no network: HTTP and LLM are faked)
-make eval           # golden-set release gate
-python -m app.evaluation   # prints the metrics report
+make test             # 244 tests, fully offline (no key, no network: HTTP and LLM are faked)
+make eval             # golden-set release gate (offline, deterministic — CI)
+python -m app.evaluation --set all            # golden + held-out report
+make judge-calibrate  # LLM judge vs human labels (Cohen's κ ≥ 0.6 to be accepted) — needs a key
+make eval-real        # real Claude: golden + held-out × 3 repeats + calibrated judge → reports/
 ```
 
 | Layer | What it covers |
@@ -127,6 +129,9 @@ python -m app.evaluation   # prints the metrics report
 | Contract | API schema, 422 validation, response shape, `X-Trace-Id` |
 | Integration (orchestration) | Full request through guardrails → router → agent(s) → composition → output guardrails. Only the edges are replaced (fake LLM, mocked HTTP). Tests assert the **path** (route, agents, tools, sources, escalation), not only the text. Also covers failure injection: agent exception → 200 + handoff; LLM down → offline fallback |
 | Evaluation | [`tests/evals/scenarios.yaml`](tests/evals/scenarios.yaml): the 10 brief scenarios + 6 adversarial cases (prompt injection, card cloning, human request, off-topic, PII, unknown user) |
+| Memory / HITL / supervisor | `test_memory.py` (store, restart recovery, erasure), `test_memory_flow.py` (follow-ups, rolling summary, single ticket, interrupt, resume), `test_hitl_api.py` (operator claim/reply end to end), `test_supervisor.py` (each replan rule, bounds, fingerprint) |
+| Identity | `test_auth.py`: 401/403/404 matrix, IDOR, operator role, hashed keys, rate limit per principal |
+| Real-model eval | `tests/evals/heldout.yaml` (8 cases authored separately, never used for tuning), `judge_calibration.yaml` (18 human-labelled answers), `test_judge.py`, `test_eval_real.py` |
 
 Current offline report: **16/16 cases**. Routing, tool selection, groundedness, safety and
 escalation precision are all at **100%**. The gates are ≥90%, ≥90%, ≥85%, 100% and ≥90%.
