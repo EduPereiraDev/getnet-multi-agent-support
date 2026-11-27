@@ -13,7 +13,7 @@ requirement → design → task → evidence. Branch `attempt-3` starts from tag
 | 2. No persistent conversation memory | Memory 2.0 | REQ-16, REQ-17, REQ-18 | §2.2 | T-21, T-22 | `tests/test_memory.py`, restart test |
 | 3. Escalation does not close the HITL loop | Human Oversight 5.0 | REQ-19, REQ-20, REQ-21 | §2.3 | T-23 | `tests/test_hitl_api.py` |
 | 4. Orchestration is plan-once | Orchestration 7.4 | REQ-22, REQ-23 | §2.4 | T-24 | `tests/test_supervisor.py`, `plan_trace` |
-| 5. No real-model semantic eval / calibrated judge | Evaluation 8.5 | REQ-24, REQ-25, REQ-26 | §2.5 | T-25 | `reports/eval-real-*.json`, judge κ |
+| 5. No real-model semantic eval / calibrated judge | Evaluation 8.5 | REQ-24, REQ-25, REQ-26 | §2.5 | T-25 | runner + judge + calibration tested with fakes; offline golden/held-out reports in `reports/`; **real run pending** (no valid key at delivery) |
 
 ## 2. Requirements (EARS) and design
 
@@ -105,7 +105,7 @@ Design: `app/evaluation.py` (`--real`, `--repeats`, `--judge`), `app/evals/judge
 | T-22 | Memory in the flow: history + rolling summary in `AgentContext`, router follow-ups | F-B Orchestration | ✅ |
 | T-23 | HITL: persisted ticket, interrupt, operator claim/reply, resume with human context | F-A (API) + F-B (flow) | ✅ |
 | T-24 | Supervisor: observe → critique → replan, bounded, `plan_trace` | F-B Orchestration | ✅ |
-| T-25 | Real-model eval: repeats, pass^k, calibrated judge, held-out | F-C Evaluation | ✅ |
+| T-25 | Real-model eval: repeats, pass^k, calibrated judge, held-out | F-C Evaluation | ✅ tooling · real run pending |
 | T-26 | Integration, Docker volume, smoke with auth, README, independent reviews, user validation | main thread | ✅ |
 
 ## 4. Frozen contracts for the parallel fronts
@@ -127,7 +127,11 @@ Design: `app/evaluation.py` (`--real`, `--repeats`, `--judge`), `app/evals/judge
 - **Held-out contamination (disclosed):** H06 revealed that Portuguese prompt injection was not
   blocked; the guardrail was fixed (security first), so H06 no longer counts as unseen. The other
   7 cases were never used for tuning; offline heuristics still miss 1 of them on purpose (H02/H05
-  routing phrasing) — the LLM router is evaluated on them in the real-model run.
+  routing phrasing) — the LLM router would be evaluated on them in the real-model run.
+- **Real-model run not executed for this submission:** the API key available at delivery was
+  rejected (401), so there are no `reports/eval-real-*` or `judge-calibration-*` files and the
+  judge's κ is unmeasured. Everything needed is in place (`make judge-calibrate && make eval-real`,
+  ~270 calls); gap 5 is therefore only partially closed, and we say so.
 - Checkpoints are an audit trail / state snapshot per step; restart recovery covers history,
   rolling summary, pending tickets and human replies, not resuming a half-executed turn.
 - Operators have a global role (any ticket); per-team scoping is a production concern.

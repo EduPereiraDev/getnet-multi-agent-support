@@ -35,7 +35,7 @@ Compare tags: `git diff attempt-2...attempt-3`.
 | No conversation memory (Memory 2.0) | SQLite `ConversationStore`: `conversation_id`, history in every agent context, rolling summary, per-step audit checkpoints, restart recovery of history/tickets/human replies (Docker volume), TTL + LGPD erasure | `tests/test_memory.py`, `tests/test_memory_flow.py` |
 | Escalation didn't close HITL (Human Oversight 5.0) | Persisted ticket → conversation **interrupted** (`awaiting_human`) → operator lists, **claims**, **replies** → reply stored as a `human_agent` turn → next turn **resumes** with the human answer in the agents' context | `tests/test_hitl_api.py` |
 | Plan-once orchestration (7.4) | **Supervisor** observes every step (confidence, tool failures, offline terminal, decline code, missing evidence) and decides `continue / add_step / switch / escalate`, bounded and loop-free; decisions returned in `plan_trace` | `tests/test_supervisor.py` |
-| No real-model semantic eval (8.5) | `--real --repeats N --judge`: repeated Claude runs, pass^k consistency, LLM judge (different model) calibrated against human labels (Cohen's κ gate), separate held-out set | `reports/`, `tests/evals/test_judge.py` |
+| No real-model semantic eval (8.5) | Tooling: `--real --repeats N --judge` (repeated Claude runs, pass^k consistency), LLM judge on a different model with a calibration gate against 18 human-labelled answers (Cohen's κ ≥ 0.6), separate held-out set. **The real-model run is not part of this submission** (no valid API key at delivery); run `make judge-calibrate && make eval-real` to produce `reports/eval-real-*` | `tests/evals/test_judge.py`, `test_eval_real.py`, offline `reports/` |
 
 ---
 
@@ -136,7 +136,9 @@ make eval-real        # real Claude: golden + held-out × 3 repeats + calibrated
 | Real-model eval | `tests/evals/heldout.yaml` (8 cases authored separately, never used for tuning), `judge_calibration.yaml` (18 human-labelled answers), `test_judge.py`, `test_eval_real.py` |
 
 Current offline report: **16/16 cases**. Routing, tool selection, groundedness, safety and
-escalation precision are all at **100%**. The gates are ≥90%, ≥90%, ≥85%, 100% and ≥90%.
+escalation precision are all at **100%**. Held-out (8 unseen cases, reported only, not a gate): **7/8** offline — the miss is an untuned
+Portuguese weather phrasing the offline keyword router doesn't catch (H06 is disclosed as contaminated, see `specs/07` §5).
+Report: [`reports/eval-all-offline-*.md`](reports/). The gates are ≥90%, ≥90%, ≥85%, 100% and ≥90%.
 Strategy, LLM-as-judge and production monitoring:
 [`specs/04-testing-and-evaluation.md`](specs/04-testing-and-evaluation.md).
 
