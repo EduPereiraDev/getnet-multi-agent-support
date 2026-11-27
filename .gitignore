@@ -9,3 +9,5 @@ build/
 dist/
 data/index/
 .DS_Store
+data/state/
+reports/*.tmp

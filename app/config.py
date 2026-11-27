@@ -29,6 +29,23 @@ class Settings(BaseSettings):
     expose_docs: bool = True
     log_level: str = "INFO"
 
+    # Identity (attempt 3): API key per merchant/operator, stored as SHA-256 hashes.
+    auth_required: bool = True
+    api_keys_file: Path = DATA_DIR / "mock" / "api_keys.json"
+
+    # Memory & state: SQLite store for conversations, checkpoints and human-handoff tickets.
+    state_db: Path = DATA_DIR / "state" / "conversations.db"
+    memory_history_turns: int = 6
+    memory_summary_after: int = 8
+    conversation_ttl_days: int = 30
+
+    # Adaptive orchestration bounds (supervisor replanning).
+    max_plan_steps: int = 4
+    max_replans: int = 2
+
+    # Real-model evaluation: judge must differ from the generator model.
+    judge_model: str = "claude-sonnet-5-5"
+
     @property
     def resolved_mode(self) -> Literal["llm", "offline"]:
         if self.llm_mode != "auto":
