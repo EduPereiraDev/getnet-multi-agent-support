@@ -11,6 +11,7 @@ from app.guardrails.output import UNGROUNDED_DISCLAIMER, check_output
 from app.llm.client import LLMUnavailable
 from app.orchestrator import Orchestrator
 from app.schemas import AgentResult, ChatRequest, Route, RoutePlan, RouteStep, Source
+from tests.conftest import auth
 
 S05 = "My card machine won't connect to the internet, what should I do?"
 
@@ -174,7 +175,11 @@ def test_agent_exception_escalates_instead_of_500(client, monkeypatch):
         raise RuntimeError("tool backend down")
 
     monkeypatch.setattr(SupportAgent, "run", boom)
-    r = client.post("/chat", json={"message": "When will yesterday's sales be deposited?", "user_id": "cliente1988"})
+    r = client.post(
+        "/chat",
+        json={"message": "When will yesterday's sales be deposited?", "user_id": "cliente1988"},
+        headers=auth("cliente1988"),
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["escalated"] is True

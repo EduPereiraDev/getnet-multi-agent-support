@@ -119,7 +119,6 @@ def test_merchant_can_erase_own_conversation(client):
     assert client.delete(f"/conversations/{conv_id}", headers=MERCHANT).status_code == 404
 
 
-@pytest.mark.xfail(strict=False, reason="needs F-B orchestrator integration")
 def test_end_to_end_escalation_claim_reply_resume(client):
     first = client.post("/chat", json={"message": "Hi there", "user_id": "cliente1988"}, headers=MERCHANT)
     conv_id = first.json()["conversation_id"]
