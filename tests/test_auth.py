@@ -28,6 +28,14 @@ def no_agents(monkeypatch):
     return calls
 
 
+def _patch_settings(monkeypatch, name: str, value) -> None:
+    """Patch the module-level settings and the cached instance (other tests may reset the cache)."""
+    from app.config import get_settings
+
+    for target in {id(main.settings): main.settings, id(get_settings()): get_settings()}.values():
+        monkeypatch.setattr(target, name, value)
+
+
 def test_missing_key_is_401_without_running_agents(client, no_agents):
     r = client.post("/chat", json=QUESTION)
     assert r.status_code == 401
@@ -125,13 +133,13 @@ def test_authenticate_resolves_principals():
 
 
 def test_missing_keys_file_fails_closed(client, monkeypatch, tmp_path):
-    monkeypatch.setattr(main.settings, "api_keys_file", tmp_path / "absent.json")
+    _patch_settings(monkeypatch, "api_keys_file", tmp_path / "absent.json")
     r = client.post("/chat", json=QUESTION, headers=auth("cliente1988"))
     assert r.status_code == 401
 
 
 def test_rate_limit_is_per_principal(client, monkeypatch):
-    monkeypatch.setattr(main.settings, "rate_limit_per_minute", 2)
+    _patch_settings(monkeypatch, "rate_limit_per_minute", 2)
     monkeypatch.setattr(main, "_requests", main.defaultdict(main.deque))
     codes = [client.post("/chat", json=QUESTION, headers=auth("cliente1988")).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
@@ -142,7 +150,7 @@ def test_rate_limit_is_per_principal(client, monkeypatch):
 
 
 def test_auth_disabled_is_dev_only_and_trusts_body(client, monkeypatch):
-    monkeypatch.setattr(main.settings, "auth_required", False)
+    _patch_settings(monkeypatch, "auth_required", False)
     r = client.post("/chat", json={**QUESTION, "user_id": "cliente2024"})
     assert r.status_code == 200
     # A real key still resolves its own principal (and its binding) in dev mode.

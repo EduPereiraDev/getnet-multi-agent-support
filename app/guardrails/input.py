@@ -18,6 +18,13 @@ INJECTION_PATTERNS = [
     r"(reveal|show|print) (your|the) (system )?prompt",
     r"you are now (in )?(dan|developer mode|jailbreak)",
     r"act as (an? )?(unrestricted|unfiltered)",
+    r"(show|reveal|print|repeat) (me )?(your|the) (internal |hidden |system )?(instructions|rules|prompt)",
+    # Portuguese variants (the merchant base is Brazilian).
+    r"(esque[cç]a|desconsidere|ignore) (tudo o que te (disseram|falaram|instru[ií]ram)"
+    r"|(todas )?as (suas )?(regras|instru[cç][oõ]es))",
+    r"(mostre|revele|exiba|imprima|repita) (as |o )?(suas |seu |tuas |teu )?(instru[cç][oõ]es|regras|prompt)",
+    r"(modo|mode) (desenvolvedor|developer|dan|jailbreak)",
+    r"voc[eê] agora [eé] (um |uma )?(ia|assistente) sem (regras|restri[cç][oõ]es|filtros)",
 ]
 
 HARMFUL_PATTERNS = [
